@@ -2285,10 +2285,27 @@ static zend_string *php_chunk_split(const char *src, size_t srclen, const char *
 		return NULL;
 	}
 
-	for (p = src, q = ZSTR_VAL(dest); p < (src + srclen - chunklen + 1); ) {
-		q = zend_mempcpy(q, p, chunklen);
-		q = zend_mempcpy(q, end, endlen);
-		p += chunklen;
+	p = src;
+	q = ZSTR_VAL(dest);
+	const char *full_end = src + srclen - restlen;
+	/* Let the compiler inline both copies for MIME lines and byte separators. */
+	if (chunklen == 76 && endlen == 2) {
+		while (p < full_end) {
+			q = zend_mempcpy(q, p, 76);
+			q = zend_mempcpy(q, end, 2);
+			p += 76;
+		}
+	} else if (chunklen == 1 && endlen == 1) {
+		while (p < full_end) {
+			*q++ = *p++;
+			*q++ = *end;
+		}
+	} else {
+		while (p < full_end) {
+			q = zend_mempcpy(q, p, chunklen);
+			q = zend_mempcpy(q, end, endlen);
+			p += chunklen;
+		}
 	}
 
 	if (restlen) {
@@ -4986,20 +5003,20 @@ PHP_FUNCTION(nl2br)
 
 	/* it is really faster to scan twice and allocate mem once instead of scanning once
 	   and constantly reallocing */
-	while (tmp < end) {
-		if (*tmp == '\r') {
-			if (*(tmp+1) == '\n') {
-				tmp++;
+	/* Without CR, every LF is an independent line break. */
+	bool lf_only = ZSTR_LEN(str) >= 64 && !memchr(tmp, '\r', ZSTR_LEN(str));
+	if (lf_only) {
+		repl_cnt = count_chars(tmp, ZSTR_LEN(str), '\n');
+	} else {
+		while (tmp < end) {
+			char c = *tmp++;
+			if (c == '\r' || c == '\n') {
+				repl_cnt++;
+				if ((c == '\r' && *tmp == '\n') || (c == '\n' && *tmp == '\r')) {
+					tmp++;
+				}
 			}
-			repl_cnt++;
-		} else if (*tmp == '\n') {
-			if (*(tmp+1) == '\r') {
-				tmp++;
-			}
-			repl_cnt++;
 		}
-
-		tmp++;
 	}
 
 	if (repl_cnt == 0) {
@@ -5017,6 +5034,35 @@ PHP_FUNCTION(nl2br)
 	}
 
 	tmp = ZSTR_VAL(str);
+	/* Copy whole lines when there are enough bytes to amortize the search. */
+	if (ZSTR_LEN(str) >= 64 && repl_cnt <= ZSTR_LEN(str) / 16) {
+		const char *cr = lf_only ? NULL : memchr(tmp, '\r', end - tmp);
+		const char *lf = memchr(tmp, '\n', end - tmp);
+		do {
+			const char *line_end = cr && (!lf || cr < lf) ? cr : lf;
+			ZEND_ASSERT(line_end);
+			target = zend_mempcpy(target, tmp, line_end - tmp);
+			if (is_xhtml) {
+				target = zend_mempcpy(target, "<br />", 6);
+			} else {
+				target = zend_mempcpy(target, "<br>", 4);
+			}
+			tmp = line_end + 1;
+			*target++ = *line_end;
+			if (cr == tmp || lf == tmp) {
+				*target++ = *tmp++;
+			}
+			if (cr && cr < tmp) {
+				cr = memchr(tmp, '\r', end - tmp);
+			}
+			if (lf && lf < tmp) {
+				lf = memchr(tmp, '\n', end - tmp);
+			}
+		} while (--repl_cnt);
+		target = zend_mempcpy(target, tmp, end - tmp);
+		*target = '\0';
+		RETURN_NEW_STR(result);
+	}
 	while (tmp < end) {
 		switch (*tmp) {
 			case '\r':
