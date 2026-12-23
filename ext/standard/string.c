@@ -3891,6 +3891,8 @@ PHP_FUNCTION(addslashes)
 }
 /* }}} */
 
+static void php_stripcslashes_impl(zend_string *str, const char *source, size_t offset);
+
 /* {{{ Strips backslashes from a string. Uses C-style conventions */
 PHP_FUNCTION(stripcslashes)
 {
@@ -3900,8 +3902,26 @@ PHP_FUNCTION(stripcslashes)
 		Z_PARAM_STR(str)
 	ZEND_PARSE_PARAMETERS_END();
 
-	ZVAL_STRINGL(return_value, ZSTR_VAL(str), ZSTR_LEN(str));
-	php_stripcslashes(Z_STR_P(return_value));
+	if (ZSTR_LEN(str) == 0) {
+		RETURN_EMPTY_STRING();
+	}
+
+	/* Decode short strings directly to avoid a separate search. */
+	size_t prefix = 0;
+	if (ZSTR_LEN(str) >= 16) {
+		const char *first = memchr(ZSTR_VAL(str), '\\', ZSTR_LEN(str));
+		if (!first) {
+			RETURN_STR_COPY(str);
+		}
+		prefix = first - ZSTR_VAL(str);
+	}
+
+	zend_string *result = zend_string_alloc(ZSTR_LEN(str), 0);
+	if (prefix) {
+		memcpy(ZSTR_VAL(result), ZSTR_VAL(str), prefix);
+	}
+	php_stripcslashes_impl(result, ZSTR_VAL(str), prefix);
+	RETURN_NEW_STR(result);
 }
 /* }}} */
 
@@ -3922,35 +3942,40 @@ PHP_FUNCTION(stripslashes)
 /* {{{ php_stripcslashes */
 PHPAPI void php_stripcslashes(zend_string *str)
 {
-	const char *source, *end;
-	char *target;
-	size_t  nlen = ZSTR_LEN(str), i;
+	if (ZSTR_LEN(str)) {
+		php_stripcslashes_impl(str, ZSTR_VAL(str), 0);
+	}
+}
+
+static void php_stripcslashes_impl(zend_string *str, const char *source, size_t offset)
+{
+	const char *end = source + ZSTR_LEN(str);
+	char *target = ZSTR_VAL(str) + offset;
+	size_t i;
 	char numtmp[4];
 
-	for (source = (char*)ZSTR_VAL(str), end = source + ZSTR_LEN(str), target = ZSTR_VAL(str); source < end; source++) {
+	for (source += offset; source < end; source++, target++) {
 		if (*source == '\\' && source + 1 < end) {
 			source++;
 			switch (*source) {
-				case 'n':  *target++='\n'; nlen--; break;
-				case 'r':  *target++='\r'; nlen--; break;
-				case 'a':  *target++='\a'; nlen--; break;
-				case 't':  *target++='\t'; nlen--; break;
-				case 'v':  *target++='\v'; nlen--; break;
-				case 'b':  *target++='\b'; nlen--; break;
-				case 'f':  *target++='\f'; nlen--; break;
-				case '\\': *target++='\\'; nlen--; break;
+				case 'n':  *target='\n'; break;
+				case 'r':  *target='\r'; break;
+				case 'a':  *target='\a'; break;
+				case 't':  *target='\t'; break;
+				case 'v':  *target='\v'; break;
+				case 'b':  *target='\b'; break;
+				case 'f':  *target='\f'; break;
+				case '\\': *target='\\'; break;
 				case 'x':
 					if (source+1 < end && isxdigit((unsigned char)source[1])) {
 						numtmp[0] = *++source;
 						if (source+1 < end && isxdigit((unsigned char)source[1])) {
 							numtmp[1] = *++source;
 							numtmp[2] = '\0';
-							nlen-=3;
 						} else {
 							numtmp[1] = '\0';
-							nlen-=2;
 						}
-						*target++=(char)strtol(numtmp, NULL, 16);
+						*target=(char)strtol(numtmp, NULL, 16);
 						break;
 					}
 					ZEND_FALLTHROUGH;
@@ -3961,24 +3986,19 @@ PHPAPI void php_stripcslashes(zend_string *str)
 					}
 					if (i) {
 						numtmp[i]='\0';
-						*target++=(char)strtol(numtmp, NULL, 8);
-						nlen-=i;
+						*target=(char)strtol(numtmp, NULL, 8);
 						source--;
 					} else {
-						*target++=*source;
-						nlen--;
+						*target=*source;
 					}
 			}
 		} else {
-			*target++=*source;
+			*target=*source;
 		}
 	}
 
-	if (nlen != 0) {
-		*target='\0';
-	}
-
-	ZSTR_LEN(str) = nlen;
+	*target = '\0';
+	ZSTR_LEN(str) = target - ZSTR_VAL(str);
 }
 /* }}} */
 
