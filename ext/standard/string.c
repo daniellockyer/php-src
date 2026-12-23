@@ -1827,12 +1827,26 @@ PHPAPI size_t php_strcspn(const char *haystack, const char *characters, const ch
 }
 /* }}} */
 
+static zend_always_inline void php_strstr_result(zval *return_value, zend_string *haystack, const char *found, bool part)
+{
+	if (UNEXPECTED(!found)) {
+		RETURN_FALSE;
+	}
+	size_t offset = found - ZSTR_VAL(haystack);
+	if (part) {
+		RETURN_STRINGL(ZSTR_VAL(haystack), offset);
+	}
+	if (offset == 0) {
+		RETURN_STR_COPY(haystack);
+	}
+	RETURN_STRINGL(found, ZSTR_LEN(haystack) - offset);
+}
+
 /* {{{ Finds first occurrence of a string within another, case insensitive */
 PHP_FUNCTION(stristr)
 {
 	zend_string *haystack, *needle;
 	const char *found = NULL;
-	size_t  found_offset;
 	bool part = 0;
 
 	ZEND_PARSE_PARAMETERS_START(2, 3)
@@ -1843,33 +1857,14 @@ PHP_FUNCTION(stristr)
 	ZEND_PARSE_PARAMETERS_END();
 
 	found = php_stristr(ZSTR_VAL(haystack), ZSTR_VAL(needle), ZSTR_LEN(haystack), ZSTR_LEN(needle));
-
-	if (UNEXPECTED(!found)) {
-		RETURN_FALSE;
-	}
-	found_offset = found - ZSTR_VAL(haystack);
-	if (part) {
-		RETURN_STRINGL(ZSTR_VAL(haystack), found_offset);
-	}
-	RETURN_STRINGL(found, ZSTR_LEN(haystack) - found_offset);
+	php_strstr_result(return_value, haystack, found, part);
 }
 /* }}} */
 
 static zend_always_inline void _zend_strstr(zval *return_value, zend_string *haystack, zend_string *needle, bool part)
 {
-	const char *found = NULL;
-	zend_long found_offset;
-
-	found = php_memnstr(ZSTR_VAL(haystack), ZSTR_VAL(needle), ZSTR_LEN(needle), ZSTR_VAL(haystack) + ZSTR_LEN(haystack));
-
-	if (UNEXPECTED(!found)) {
-		RETURN_FALSE;
-	}
-	found_offset = found - ZSTR_VAL(haystack);
-	if (part) {
-		RETURN_STRINGL(ZSTR_VAL(haystack), found_offset);
-	}
-	RETURN_STRINGL(found, ZSTR_LEN(haystack) - found_offset);
+	const char *found = php_memnstr(ZSTR_VAL(haystack), ZSTR_VAL(needle), ZSTR_LEN(needle), ZSTR_VAL(haystack) + ZSTR_LEN(haystack));
+	php_strstr_result(return_value, haystack, found, part);
 }
 
 /* {{{ Finds first occurrence of a string within another */
@@ -2241,7 +2236,6 @@ PHP_FUNCTION(strrchr)
 {
 	zend_string *haystack, *needle;
 	const char *found = NULL;
-	zend_long found_offset;
 	bool part = 0;
 
 	ZEND_PARSE_PARAMETERS_START(2, 3)
@@ -2252,14 +2246,7 @@ PHP_FUNCTION(strrchr)
 	ZEND_PARSE_PARAMETERS_END();
 
 	found = zend_memrchr(ZSTR_VAL(haystack), *ZSTR_VAL(needle), ZSTR_LEN(haystack));
-	if (UNEXPECTED(!found)) {
-		RETURN_FALSE;
-	}
-	found_offset = found - ZSTR_VAL(haystack);
-	if (part) {
-		RETURN_STRINGL(ZSTR_VAL(haystack), found_offset);
-	}
-	RETURN_STRINGL(found, ZSTR_LEN(haystack) - found_offset);
+	php_strstr_result(return_value, haystack, found, part);
 }
 /* }}} */
 
@@ -6474,11 +6461,8 @@ PHP_FUNCTION(strpbrk)
 		ZSTR_VAL(haystack) + ZSTR_LEN(haystack),
 		ZSTR_VAL(char_list) + ZSTR_LEN(char_list)
 	);
-	if (shift < ZSTR_LEN(haystack)) {
-		RETURN_STRINGL(ZSTR_VAL(haystack) + shift, ZSTR_LEN(haystack) - shift);
-	}
-
-	RETURN_FALSE;
+	const char *found = shift < ZSTR_LEN(haystack) ? ZSTR_VAL(haystack) + shift : NULL;
+	php_strstr_result(return_value, haystack, found, /* part */ false);
 }
 /* }}} */
 
