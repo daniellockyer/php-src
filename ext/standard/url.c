@@ -649,6 +649,25 @@ PHP_FUNCTION(rawurldecode)
 		Z_PARAM_STR(in_str)
 	ZEND_PARSE_PARAMETERS_END();
 
+	size_t len = ZSTR_LEN(in_str);
+	/* Only a '%' followed by at least two bytes can start an escape. */
+	if (len < 3) {
+		RETURN_STR_COPY(in_str);
+	}
+	if (len >= 16 && ZSTR_VAL(in_str)[0] != '%') {
+		const char *first = memchr(ZSTR_VAL(in_str), '%', len - 2);
+		if (!first) {
+			RETURN_STR_COPY(in_str);
+		}
+
+		size_t prefix = first - ZSTR_VAL(in_str);
+		out_str = zend_string_alloc(len, false);
+		memcpy(ZSTR_VAL(out_str), ZSTR_VAL(in_str), prefix);
+		ZSTR_LEN(out_str) = prefix + php_raw_url_decode_ex(
+			ZSTR_VAL(out_str) + prefix, first, len - prefix);
+		RETURN_NEW_STR(out_str);
+	}
+
 	out_str = zend_string_alloc(ZSTR_LEN(in_str), false);
 	ZSTR_LEN(out_str) = php_raw_url_decode_ex(ZSTR_VAL(out_str), ZSTR_VAL(in_str), ZSTR_LEN(in_str));
 
@@ -659,19 +678,16 @@ PHP_FUNCTION(rawurldecode)
 PHPAPI size_t php_raw_url_decode_ex(char *dest, const char *src, size_t src_len)
 {
 	char *dest_start = dest;
-	const char *data = src;
+	const char *end = src + src_len;
 
-	while (src_len--) {
-		if (*data == '%' && src_len >= 2 && isxdigit((unsigned char)data[1])
-			&& isxdigit((unsigned char)data[2])) {
-			*dest = (char) php_htoi(data + 1);
-			data += 2;
-			src_len -= 2;
+	while (src < end) {
+		if (*src == '%' && end - src >= 3 && isxdigit((unsigned char)src[1])
+			&& isxdigit((unsigned char)src[2])) {
+			*dest++ = (char) php_htoi(src + 1);
+			src += 3;
 		} else {
-			*dest = *data;
+			*dest++ = *src++;
 		}
-		data++;
-		dest++;
 	}
 	*dest = '\0';
 	return dest - dest_start;
