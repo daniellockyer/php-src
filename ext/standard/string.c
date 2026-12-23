@@ -3900,6 +3900,9 @@ PHP_FUNCTION(stripcslashes)
 		Z_PARAM_STR(str)
 	ZEND_PARSE_PARAMETERS_END();
 
+	if (!memchr(ZSTR_VAL(str), '\\', ZSTR_LEN(str))) {
+		RETURN_STR_COPY(str);
+	}
 	ZVAL_STRINGL(return_value, ZSTR_VAL(str), ZSTR_LEN(str));
 	php_stripcslashes(Z_STR_P(return_value));
 }
