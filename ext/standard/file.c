@@ -1786,25 +1786,48 @@ PHPAPI ssize_t php_fputcsv(php_stream *stream, zval *fields, char delimiter, cha
 	smart_str csvline = {0};
 
 	ZEND_ASSERT((escape_char >= 0 && escape_char <= UCHAR_MAX) || escape_char == PHP_CSV_NO_ESCAPE);
+	/* Check short fields in one pass instead of searching for each byte separately. */
+	enum { QUOTE_FIELD = 1, ESCAPE_ENCLOSURE = 2 };
+	unsigned char flags[256] = {0};
+	flags['\n'] = flags['\r'] = flags['\t'] = flags[' '] = QUOTE_FIELD;
+	flags[(unsigned char) delimiter] = QUOTE_FIELD;
+	if (escape_char != PHP_CSV_NO_ESCAPE) {
+		flags[(unsigned char) escape_char] = QUOTE_FIELD;
+	}
+	flags[(unsigned char) enclosure] = QUOTE_FIELD | ESCAPE_ENCLOSURE;
+
 	count = zend_hash_num_elements(Z_ARRVAL_P(fields));
 	ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(fields), field_tmp) {
 		zend_string *tmp_field_str;
 		zend_string *field_str = zval_get_tmp_string(field_tmp, &tmp_field_str);
 
-		/* enclose a field that contains a delimiter, an enclosure character, or a newline */
-		if (FPUTCSV_FLD_CHK(delimiter) ||
-			FPUTCSV_FLD_CHK(enclosure) ||
-			(escape_char != PHP_CSV_NO_ESCAPE && FPUTCSV_FLD_CHK(escape_char)) ||
-			FPUTCSV_FLD_CHK('\n') ||
-			FPUTCSV_FLD_CHK('\r') ||
-			FPUTCSV_FLD_CHK('\t') ||
-			FPUTCSV_FLD_CHK(' ')
-		) {
+		bool enclose, has_enclosure;
+		if (ZSTR_LEN(field_str) < 16) {
+			unsigned char field_flags = 0;
+			for (size_t pos = 0; pos < ZSTR_LEN(field_str); pos++) {
+				field_flags |= flags[(unsigned char) ZSTR_VAL(field_str)[pos]];
+			}
+			enclose = field_flags & QUOTE_FIELD;
+			has_enclosure = field_flags & ESCAPE_ENCLOSURE;
+		} else {
+			has_enclosure = FPUTCSV_FLD_CHK(enclosure) != NULL;
+			enclose = has_enclosure ||
+				FPUTCSV_FLD_CHK(delimiter) ||
+				(escape_char != PHP_CSV_NO_ESCAPE && FPUTCSV_FLD_CHK(escape_char)) ||
+				FPUTCSV_FLD_CHK('\n') ||
+				FPUTCSV_FLD_CHK('\r') ||
+				FPUTCSV_FLD_CHK('\t') ||
+				FPUTCSV_FLD_CHK(' ');
+		}
+
+		if (enclose) {
+			smart_str_appendc(&csvline, enclosure);
+		}
+		if (has_enclosure) {
 			char *ch = ZSTR_VAL(field_str);
 			char *end = ch + ZSTR_LEN(field_str);
 			int escaped = 0;
 
-			smart_str_appendc(&csvline, enclosure);
 			while (ch < end) {
 				if (escape_char != PHP_CSV_NO_ESCAPE && *ch == escape_char) {
 					escaped = 1;
@@ -1816,9 +1839,11 @@ PHPAPI ssize_t php_fputcsv(php_stream *stream, zval *fields, char delimiter, cha
 				smart_str_appendc(&csvline, *ch);
 				ch++;
 			}
-			smart_str_appendc(&csvline, enclosure);
 		} else {
 			smart_str_append(&csvline, field_str);
+		}
+		if (enclose) {
+			smart_str_appendc(&csvline, enclosure);
 		}
 
 		if (++i != count) {
